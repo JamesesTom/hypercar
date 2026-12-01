@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong
 object CarUiCaster {
 
     private const val TAG = "HyperCar-CarUI"
+    private const val REASSERT_INTERVAL_MILLIS = 4_000L
     private var width = 1920
     private var height = 720
     @Volatile var plan = io.github.hypercar.settings.VideoEncodingPlan.fit(2560, 744)
@@ -120,6 +121,8 @@ object CarUiCaster {
         fun log(message: String) = HyperCarRepo.log(
             "CARUI-LIFECYCLE: attempt=$attempt engine=$engine elapsedMs=${SystemClock.elapsedRealtime()} $message")
         val activitySamples = Channel<ActivitySample>(Channel.CONFLATED)
+        // 锁屏后首页被判为不可见时，重新把任务提到前台；节流避免和系统抖动打架。
+        var reassertAt = 0L
         // The shell dump can outlive cancellation briefly. Keep its wait out of
         // the session monitor's child jobs so it cannot delay reconnect cleanup.
         val activityDiagnostics = scope.launch {
@@ -132,6 +135,18 @@ object CarUiCaster {
                 val visibility = if (result.ok) ProjectedActivityDiagnostics.describe(result.out, sample.displayId)
                     else "topActivity=unknown visibility=unknown queryExit=${result.code}"
                 log("event=activity_visibility displayId=${sample.displayId} sampledForMs=${sample.sampledForMs} ${sample.state} $visibility")
+                if (running && displayId == sample.displayId && visibility.contains("nowVisible=false")) {
+                    val at = SystemClock.elapsedRealtime()
+                    if (at >= reassertAt) {
+                        reassertAt = at + REASSERT_INTERVAL_MILLIS
+                        val component = "io.github.hypercar/" + CarHomeActivity::class.java.name
+                        val detail = SpikeDisplay.amStartComponentOnDisplay(
+                            sample.displayId, component, reorderToFront = true,
+                        )
+                        log("event=lockscreen_reassert displayId=${sample.displayId} " +
+                            "locked=${keyguard?.isDeviceLocked} keyguard=${keyguard?.isKeyguardLocked} → ${detail.take(300)}")
+                    }
+                }
             }
         }
         var previousActivityState: String? = null

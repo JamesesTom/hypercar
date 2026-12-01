@@ -11,9 +11,15 @@ object SpikeDisplay {
         displayId: Int,
         component: String,
         clearTask: Boolean = false,
+        reorderToFront: Boolean = false,
     ): String {
-        val flag = if (clearTask) "--activity-clear-task " else ""
-        val command = "am start $flag-n ${shellQuote(component)} --display $displayId"
+        val flags = buildString {
+            if (clearTask) append("--activity-clear-task ")
+            // 锁屏后虚显上的任务会被判为不可见；reorder-to-front 让 AMS 重新把
+            // 首页任务提到前台并 request visible，比 destroy/rebuild 便宜得多。
+            if (reorderToFront) append("--activity-reorder-to-front ")
+        }
+        val command = "am start $flags-n ${shellQuote(component)} --display $displayId"
         return amStart(command).detail
     }
 

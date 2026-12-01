@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
+import android.app.KeyguardManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -45,6 +46,10 @@ class CarHomeActivity : ComponentActivity() {
             return
         }
         expectedDisplayId = dId
+        // 锁屏/息屏保活（2026-12-01）：首页窗口必须声明“锁屏也要显示”，
+        // 否则 keyguard 弹起时 WindowManager 直接把虚显上的窗口判为不可见，
+        // 车机侧随之黑屏（日志 nowVisible=false / visibleRequested=false）。
+        showOverKeyguard("onCreate")
         val dm = getSystemService(android.hardware.display.DisplayManager::class.java)
         if (dm != null) {
             val listener = object : android.hardware.display.DisplayManager.DisplayListener {
@@ -60,7 +65,9 @@ class CarHomeActivity : ComponentActivity() {
             dm.registerDisplayListener(listener, null)
             displayListener = listener
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             HyperCarTheme {
@@ -103,10 +110,43 @@ class CarHomeActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 让首页窗口在锁屏状态下继续可见。keyguard 弹起时系统会按 Activity 的
+     * showWhenLocked 决定窗口是否可见；虚显上的首页没有这个标志就会被隐藏，
+     * 编码器依旧在推流，但画面内容不再渲染 → 车机黑屏。
+     */
+    private fun showOverKeyguard(source: String) {
+        runCatching {
+            setShowWhenLocked(true)
+            setTurnScreenOn(false)
+        }.onFailure { HyperCarRepo.log("CARUI: 锁屏保活($source) 设置失败 ${it.message}") }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        HyperCarRepo.log(
+            "CARUI: 锁屏保活($source) showWhenLocked=true display=${display?.displayId} " +
+                "locked=${keyguard?.isDeviceLocked} keyguard=${keyguard?.isKeyguardLocked}",
+        )
+    }
+
     override fun onResume() {
         super.onResume()
         HyperCarRepo.log("CARUI: onResume display=${display?.displayId}")
         MusicBridge.refresh()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 暂停往往正好发生在锁屏瞬间，这里再补一次窗口标志，避免恢复时窗口已被摘掉。
+        showOverKeyguard("onPause")
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        HyperCarRepo.log(
+            "CARUI: onStop display=${display?.displayId} locked=${keyguard?.isDeviceLocked} " +
+                "keyguard=${keyguard?.isKeyguardLocked}（由 CarUiCaster 负责重新拉回前台）",
+        )
     }
 
     override fun onDestroy() {
